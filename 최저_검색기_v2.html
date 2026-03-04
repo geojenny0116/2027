@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>수능 최저 검색기</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 24px; }
+    .card { max-width: 980px; margin: 0 auto; border: 1px solid #ddd; border-radius: 16px; padding: 18px; box-shadow: 0 2px 10px rgba(0,0,0,.04); }
+    h1 { font-size: 20px; margin: 0 0 12px; }
+    .row { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+    label { font-size: 12px; color: #444; display: block; margin-bottom: 6px; }
+    select, input { width: 100%; padding: 10px; border-radius: 12px; border: 1px solid #ccc; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; align-items: center; }
+    button { padding: 10px 14px; border-radius: 12px; border: 1px solid #bbb; background: #fff; cursor: pointer; }
+    button.primary { border-color: #333; }
+    .meta { font-size: 12px; color: #666; margin-top: 10px; line-height: 1.5; }
+    table { width: 100%; border-collapse: collapse; margin-top: 14px; }
+    th, td { border-bottom: 1px solid #eee; padding: 10px; text-align: left; vertical-align: top; }
+    th { font-size: 12px; color: #555; }
+    .pill { display: inline-block; padding: 2px 8px; border: 1px solid #ddd; border-radius: 999px; font-size: 12px; color: #444; }
+    .warn { background: #fff8e1; border: 1px solid #ffe0b2; padding: 10px; border-radius: 12px; margin-top: 12px; }
+    .small { font-size: 12px; color: #666; }
+    code { background: #f6f6f6; padding: 2px 6px; border-radius: 8px; }
+    @media (max-width: 760px) { .row { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>수능 최저 검색기</h1>
+
+    <div class="warn small">
+      ✅ 이 버전은 <b>오프라인(더블클릭)</b>에서도 동작합니다. <br/>
+      1) 같은 폴더에 <code>최저_DB_v2.csv</code> 를 두면 자동으로 불러오고, <br/>
+      2) 자동 로드가 안 되면 아래에서 CSV 파일을 직접 선택해도 됩니다.
+    </div>
+
+    <div class="actions">
+      <input type="file" id="fileInput" accept=".csv" />
+      <button id="reloadBtn">CSV 다시 불러오기</button>
+      <span class="small">파일명: <code>최저_DB_v2.csv</code></span>
+    </div>
+
+    <div class="row" style="margin-top:12px;">
+      <div>
+        <label for="sourceRegion">자료권역</label>
+        <select id="sourceRegion"></select>
+      </div>
+      <div>
+        <label for="localRegion">지역(표의 지역)</label>
+        <select id="localRegion"></select>
+      </div>
+      <div>
+        <label for="university">대학교</label>
+        <select id="university"></select>
+      </div>
+    </div>
+
+    <div class="row" style="margin-top:10px;">
+      <div>
+        <label for="admission">전형</label>
+        <select id="admission"></select>
+      </div>
+      <div>
+        <label for="keyword">키워드(선택)</label>
+        <input id="keyword" placeholder="예: 간호, 약학, 2합, 수 포함" />
+      </div>
+      <div>
+        <label>&nbsp;</label>
+        <button class="primary" id="searchBtn" style="width:100%;">검색</button>
+      </div>
+    </div>
+
+    <div class="actions">
+      <button id="resetBtn">초기화</button>
+      <span class="meta" id="meta"></span>
+    </div>
+
+    <div id="result"></div>
+  </div>
+
+<script>
+  const DEFAULT_CSV = "최저_DB_v2.csv";
+
+  const elFile = document.getElementById("fileInput");
+  const elSource = document.getElementById("sourceRegion");
+  const elLocal = document.getElementById("localRegion");
+  const elUniv = document.getElementById("university");
+  const elAdm = document.getElementById("admission");
+  const elKeyword = document.getElementById("keyword");
+  const elMeta = document.getElementById("meta");
+  const elResult = document.getElementById("result");
+
+  let rows = [];
+
+  function uniq(arr) {
+    return [...new Set(arr)]
+      .map(v => (v ?? "").toString().trim())
+      .filter(v => v !== "")
+      .sort((a,b)=>a.localeCompare(b,"ko"));
+  }
+
+  function setOptions(selectEl, values, placeholder="전체") {
+    selectEl.innerHTML = "";
+    const ph = document.createElement("option");
+    ph.value = "";
+    ph.textContent = placeholder;
+    selectEl.appendChild(ph);
+
+    for (const v of values) {
+      const opt = document.createElement("option");
+      opt.value = v;
+      opt.textContent = v;
+      selectEl.appendChild(opt);
+    }
+  }
+
+  // Robust CSV parser (handles quotes)
+  function parseCSV(text) {
+    const lines = text.replace(/\r/g, "").split("\n").filter(l => l.trim() !== "");
+    const parsed = [];
+    for (const line of lines) {
+      const out = [];
+      let cur = "", inQuotes = false;
+      for (let i=0; i<line.length; i++) {
+        const ch = line[i];
+        if (ch === '"') {
+          if (inQuotes && line[i+1] === '"') { cur += '"'; i++; }
+          else inQuotes = !inQuotes;
+        } else if (ch === "," && !inQuotes) {
+          out.push(cur); cur = "";
+        } else {
+          cur += ch;
+        }
+      }
+      out.push(cur);
+      parsed.push(out.map(s => s.trim()));
+    }
+    return parsed;
+  }
+
+  function escapeHtml(str) {
+    return (str ?? "").toString()
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;")
+      .replaceAll("'", "&#039;");
+  }
+
+  function buildFilters() {
+    setOptions(elSource, uniq(rows.map(r => r.source_region)), "자료권역(전체)");
+    setOptions(elLocal, uniq(rows.map(r => r.local_region)), "지역(전체)");
+    setOptions(elUniv, uniq(rows.map(r => r.university)), "대학교 선택");
+    setOptions(elAdm, uniq(rows.map(r => r.admission)), "전형(전체)");
+  }
+
+  function cascade() {
+    const s = elSource.value;
+    const l = elLocal.value;
+    const u = elUniv.value;
+
+    const base = rows.filter(r =>
+      (!s || r.source_region === s) &&
+      (!l || r.local_region === l)
+    );
+
+    setOptions(elUniv, uniq(base.map(r => r.university)), "대학교 선택");
+    if (u && ![...elUniv.options].some(o => o.value === u)) elUniv.value = "";
+
+    const base2 = rows.filter(r =>
+      (!s || r.source_region === s) &&
+      (!l || r.local_region === l) &&
+      (!elUniv.value || r.university === elUniv.value)
+    );
+
+    setOptions(elAdm, uniq(base2.map(r => r.admission)), "전형(전체)");
+  }
+
+  function render(list) {
+    if (!list.length) {
+      elResult.innerHTML = `<div class="warn">조건에 맞는 결과가 없습니다. (필터/키워드를 조정해 보세요)</div>`;
+      return;
+    }
+    const html = `
+      <div style="margin-top:10px;"><span class="pill">결과 ${list.length}건</span></div>
+      <table>
+        <thead>
+          <tr>
+            <th style="width:10%;">자료권역</th>
+            <th style="width:10%;">지역</th>
+            <th style="width:14%;">대학</th>
+            <th style="width:16%;">전형</th>
+            <th>수능최저</th>
+            <th style="width:18%;">비고</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${list.map(r => `
+            <tr>
+              <td>${escapeHtml(r.source_region)}</td>
+              <td>${escapeHtml(r.local_region)}</td>
+              <td>${escapeHtml(r.university)}</td>
+              <td>${escapeHtml(r.admission)}</td>
+              <td>${escapeHtml(r.minimum)}</td>
+              <td>${escapeHtml(r.notes)}</td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    `;
+    elResult.innerHTML = html;
+  }
+
+  function search() {
+    const s = elSource.value;
+    const l = elLocal.value;
+    const u = elUniv.value;
+    const a = elAdm.value;
+    const kw = (elKeyword.value || "").trim();
+
+    let list = rows.filter(r =>
+      (!s || r.source_region === s) &&
+      (!l || r.local_region === l) &&
+      (!u || r.university === u) &&
+      (!a || r.admission === a)
+    );
+
+    if (kw) {
+      const kws = kw.split(/\s+/);
+      list = list.filter(r => {
+        const hay = `${r.university} ${r.admission} ${r.minimum} ${r.notes}`.toLowerCase();
+        return kws.every(k => hay.includes(k.toLowerCase()));
+      });
+    }
+    render(list);
+  }
+
+  function reset() {
+    elSource.value = "";
+    elLocal.value = "";
+    elUniv.value = "";
+    elAdm.value = "";
+    elKeyword.value = "";
+    cascade();
+    elResult.innerHTML = "";
+  }
+
+  function rowsFromCSVText(text) {
+    const parsed = parseCSV(text);
+    const header = parsed[0].map(h => h.toLowerCase());
+    const idx = {};
+    for (let i=0; i<header.length; i++) idx[header[i]] = i;
+
+    const required = ["source_region","local_region","university","admission","minimum","notes"];
+    const missing = required.filter(k => idx[k] === undefined);
+    if (missing.length) throw new Error("CSV 헤더 누락: " + missing.join(", "));
+
+    return parsed.slice(1).map(cols => ({
+      source_region: cols[idx["source_region"]] || "",
+      local_region: cols[idx["local_region"]] || "",
+      university: cols[idx["university"]] || "",
+      admission: cols[idx["admission"]] || "",
+      minimum: cols[idx["minimum"]] || "",
+      notes: cols[idx["notes"]] || ""
+    })).filter(r => r.university);
+  }
+
+  async function loadDefaultCSV() {
+    // 같은 폴더에 CSV가 있으면 fetch로 로드 시도 (호스팅/서버 환경)
+    try {
+      const res = await fetch(DEFAULT_CSV, { cache: "no-store" });
+      if (!res.ok) throw new Error("fetch 불가");
+      const text = await res.text();
+      rows = rowsFromCSVText(text);
+      buildFilters(); cascade();
+      elMeta.textContent = `자동 로드 성공: ${rows.length}행`;
+    } catch (e) {
+      elMeta.textContent = "자동 로드 실패(오프라인/보안정책일 수 있음). CSV 파일을 직접 선택해 주세요.";
+    }
+  }
+
+  function loadFromFile(file) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        rows = rowsFromCSVText(reader.result);
+        buildFilters(); cascade();
+        elMeta.textContent = `파일 로드 완료: ${rows.length}행 · ${file.name}`;
+        elResult.innerHTML = "";
+      } catch (e) {
+        elMeta.textContent = "파일 파싱 에러: " + e.message;
+      }
+    };
+    reader.readAsText(file, "utf-8");
+  }
+
+  // Events
+  elSource.addEventListener("change", cascade);
+  elLocal.addEventListener("change", cascade);
+  elUniv.addEventListener("change", cascade);
+
+  document.getElementById("searchBtn").addEventListener("click", search);
+  document.getElementById("resetBtn").addEventListener("click", reset);
+  document.getElementById("reloadBtn").addEventListener("click", loadDefaultCSV);
+
+  elFile.addEventListener("change", (e) => {
+    const f = e.target.files?.[0];
+    if (f) loadFromFile(f);
+  });
+
+  // Start
+  loadDefaultCSV();
+</script>
+</body>
+</html>
